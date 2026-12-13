@@ -27,12 +27,16 @@ import { WeddingShowcase } from './pages/WeddingShowcase';
 import { AdminEvents } from './pages/admin/AdminEvents';
 import { AdminUsers } from './pages/admin/AdminUsers';
 import { AdminSettings } from './pages/admin/AdminSettings';
+import { AdminVerifyEmail } from './pages/admin/AdminVerifyEmail';
+import { AdminGuard } from './components/AdminGuard';
 
 function AppLayout() {
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, needsAdminVerification } = useAuth();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const location = useLocation();
   const isAdminRoute = location.pathname.startsWith('/admin');
+  const showHostSidebar = Boolean(user && !isAdminRoute && !needsAdminVerification);
+  const showAdminSidebar = Boolean(user && isAdminRoute && isAdmin);
   
   return (
     <div className={`min-h-screen ${isAdminRoute ? 'bg-slate-950 text-slate-50' : 'bg-gray-50 dark:bg-slate-950 text-gray-900 dark:text-slate-50'} font-sans selection:bg-indigo-500/30 selection:text-indigo-800 dark:selection:text-indigo-200 relative overflow-x-hidden transition-colors duration-300`}>
@@ -44,25 +48,26 @@ function AppLayout() {
         </>
       )}
       
-      {user && !isAdminRoute && <Sidebar isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />}
-      {user && isAdminRoute && isAdmin && <AdminSidebar isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />}
+      {showHostSidebar && <Sidebar isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />}
+      {showAdminSidebar && <AdminSidebar isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />}
       
-      <div className={`relative z-10 flex flex-col min-h-screen ${user && !isAdminRoute ? 'md:ml-64' : ''} ${user && isAdminRoute ? 'md:ml-72' : ''}`}>
+      <div className={`relative z-10 flex flex-col min-h-screen ${showHostSidebar ? 'md:ml-64' : ''} ${showAdminSidebar ? 'md:ml-72' : ''}`}>
         <Navbar onToggleSidebar={() => setIsSidebarOpen(true)} />
 
         <main className={`flex-grow ${isAdminRoute ? 'max-w-[1600px]' : 'max-w-7xl'} mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-28 md:pb-8 w-full`}>
           <Routes>
-            <Route path="/" element={<Navigate to={user ? "/dashboard" : "/login"} replace />} />
-            <Route path="/home" element={<Navigate to={user ? "/dashboard" : "/login"} replace />} />
+            <Route path="/" element={<Navigate to={needsAdminVerification ? "/admin/verify-email" : user ? "/dashboard" : "/login"} replace />} />
+            <Route path="/home" element={<Navigate to={needsAdminVerification ? "/admin/verify-email" : user ? "/dashboard" : "/login"} replace />} />
             <Route path="/login" element={<Login />} />
             <Route path="/signup" element={<Signup />} />
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/profile" element={<Navigate to="/settings/profile" replace />} />
             <Route path="/admin" element={<Navigate to="/admin/dashboard" replace />} />
-            <Route path="/admin/dashboard" element={<AdminDashboard />} />
-            <Route path="/admin/users" element={<AdminUsers />} />
-            <Route path="/admin/events" element={<AdminEvents />} />
-            <Route path="/admin/settings" element={<AdminSettings />} />
+            <Route path="/admin/verify-email" element={<AdminVerifyEmail />} />
+            <Route path="/admin/dashboard" element={<AdminGuard><AdminDashboard /></AdminGuard>} />
+            <Route path="/admin/users" element={<AdminGuard><AdminUsers /></AdminGuard>} />
+            <Route path="/admin/events" element={<AdminGuard><AdminEvents /></AdminGuard>} />
+            <Route path="/admin/settings" element={<AdminGuard><AdminSettings /></AdminGuard>} />
             <Route path="/upload/:id" element={<EventAdmin />} />
             <Route path="/event/:id" element={<EventGallery />} />
             <Route path="/wedding-qrs" element={<WeddingShowcase />} />
@@ -74,7 +79,7 @@ function AppLayout() {
             <Route path="/settings/legal" element={<LegalSettings />} />
             <Route path="/settings/support" element={<SupportSettings />} />
             
-            <Route path="*" element={<Navigate to={user ? "/dashboard" : "/login"} replace />} />
+            <Route path="*" element={<Navigate to={needsAdminVerification ? "/admin/verify-email" : user ? "/dashboard" : "/login"} replace />} />
           </Routes>
         </main>
         

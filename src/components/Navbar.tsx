@@ -45,7 +45,7 @@ interface NotificationItem {
 }
 
 export function Navbar({ onToggleSidebar }: NavbarProps) {
-  const { user, isAdmin, logout } = useAuth();
+  const { user, isAdmin, needsAdminVerification, logout } = useAuth();
   const { theme, setTheme } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
@@ -100,6 +100,7 @@ export function Navbar({ onToggleSidebar }: NavbarProps) {
     if (location.pathname === '/settings/appearance') return 'Appearance';
     if (location.pathname === '/settings/support') return 'Support';
     if (location.pathname === '/settings/legal') return 'Legal & Privacy';
+    if (location.pathname.startsWith('/admin/verify-email')) return 'Verify Admin Email';
     if (location.pathname.startsWith('/admin/dashboard')) return 'Admin Overview';
     if (location.pathname.startsWith('/admin/users')) return 'User Directory';
     if (location.pathname.startsWith('/admin/events')) return 'Platform Events';
@@ -227,8 +228,8 @@ export function Navbar({ onToggleSidebar }: NavbarProps) {
                   <span>Profile</span>
                 </Link>
 
-                {/* 4. Super Admin (if admin role) */}
-                {isAdmin && (
+                {/* 4. Super Admin (if verified admin) or Verify Email link (if unverified admin) */}
+                {isAdmin ? (
                   <Link 
                     to="/admin/dashboard" 
                     className={`px-3 py-1.5 text-xs font-semibold rounded-xl transition-all duration-200 flex items-center gap-1.5 ${
@@ -240,7 +241,19 @@ export function Navbar({ onToggleSidebar }: NavbarProps) {
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
                     <span>Admin</span>
                   </Link>
-                )}
+                ) : needsAdminVerification ? (
+                  <Link 
+                    to="/admin/verify-email" 
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-xl transition-all duration-200 flex items-center gap-1.5 ${
+                      location.pathname.startsWith('/admin/verify-email')
+                        ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 shadow-sm border border-amber-500/30'
+                        : 'text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/10'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Verify Admin</span>
+                  </Link>
+                ) : null}
               </>
             ) : (
               /* Public / Logged Out Center Nav */

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { 
   User, 
   onAuthStateChanged, 
@@ -8,6 +8,7 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
+  sendEmailVerification,
   updateProfile
 } from 'firebase/auth';
 import { doc, setDoc, getDoc, serverTimestamp } from 'firebase/firestore';
@@ -28,23 +29,34 @@ export interface LensDropUser {
   email: string | null;
   displayName: string | null;
   photoURL: string | null;
+  emailVerified?: boolean;
   role?: string;
   isLocalSession?: boolean;
   providerData?: Array<{ providerId: string }>;
+}
+
+interface AuthResult {
+  user: User;
+  isAdmin: boolean;
+  needsAdminVerification: boolean;
 }
 
 interface AuthContextType {
   user: User | LensDropUser | null;
   loading: boolean;
   isAdmin: boolean;
+  isEmailVerified: boolean;
+  needsAdminVerification: boolean;
   isFirebaseAuthenticated: boolean;
-  loginWithGoogle: () => Promise<any>;
-  loginWithEmail: (email: string, pass: string) => Promise<{ user: User; isAdmin: boolean }>;
-  signupWithEmail: (email: string, pass: string, fullName?: string) => Promise<{ user: User; isAdmin: boolean }>;
+  loginWithGoogle: () => Promise<AuthResult>;
+  loginWithEmail: (email: string, pass: string) => Promise<AuthResult>;
+  signupWithEmail: (email: string, pass: string, fullName?: string) => Promise<AuthResult>;
+  sendVerificationEmail: () => Promise<void>;
+  refreshVerificationStatus: () => Promise<boolean>;
   resetPassword: (email: string) => Promise<void>;
-  loginWithDemo: (email?: string, role?: string, displayName?: string) => Promise<LensDropUser>;
+  loginWithDemo: (email?: string, displayName?: string) => Promise<LensDropUser>;
   logout: () => Promise<void>;
-  login: () => Promise<void>; // Keep for backward compatibility
+  login: () => Promise<AuthResult>; // Keep for backward compatibility
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
@@ -54,18 +66,22 @@ function readSavedDemoSession(): LensDropUser | null {
     const savedSession = localStorage.getItem('lensdrop_session_token');
     if (savedSession) {
       const parsed = JSON.parse(savedSession);
-      if (parsed?.email && parsed?.isLocalSession) {
+      // Never allow admin role via local demo session
+      if (parsed?.email && parsed?.isLocalSession && !isAdminEmail(parsed.email) && parsed.role !== 'admin') {
         const emailLower = parsed.email.toLowerCase().trim();
-        const adminStatus = parsed.role === 'admin' || isAdminEmail(emailLower);
         return {
           uid: parsed.uid || `user_${emailLower.replace(/[^a-zA-Z0-9]/g, '_')}`,
           email: parsed.email,
-          displayName: parsed.displayName || (emailLower === 'kusprince.raj@gmail.com' ? 'Prince Raj' : parsed.email.split('@')[0]),
+          displayName: parsed.displayName || parsed.email.split('@')[0],
           photoURL: parsed.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(parsed.displayName || parsed.email)}&background=6366f1&color=fff&bold=true`,
-          role: adminStatus ? 'admin' : 'user',
+          emailVerified: false,
+          role: 'user',
           isLocalSession: true,
           providerData: []
         };
+      } else if (parsed?.role === 'admin' || isAdminEmail(parsed?.email)) {
+        // Purge any legacy local admin bypass token
+        localStorage.removeItem('lensdrop_session_token');
       }
     }
   } catch {
@@ -78,80 +94,110 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | LensDropUser | null>(() => readSavedDemoSession());
   const [loading, setLoading] = useState(true);
   const [isFirebaseAuthenticated, setIsFirebaseAuthenticated] = useState(false);
-  const [isAdmin, setIsAdmin] = useState<boolean>(() => {
-    const saved = readSavedDemoSession();
-    return saved ? (saved.role === 'admin' || isAdminEmail(saved.email)) : false;
-  });
+  const [isEmailVerified, setIsEmailVerified] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [needsAdminVerification, setNeedsAdminVerification] = useState(false);
+
+  const syncFirebaseUserState = useCallback(async (currentUser: User) => {
+    const verified = Boolean(currentUser.emailVerified);
+    let adminCandidate = isAdminEmail(currentUser.email);
+
+    setIsFirebaseAuthenticated(true);
+    setIsEmailVerified(verified);
+    setUser(currentUser);
+    setIsAdmin(adminCandidate && verified);
+    setNeedsAdminVerification(adminCandidate && !verified);
+
+    // Save/sync user to Firestore (safe fail)
+    try {
+      const userRef = doc(db, 'users', currentUser.uid);
+      const userSnap = await getDoc(userRef);
+
+      if (!userSnap.exists()) {
+        await setDoc(userRef, {
+          uid: currentUser.uid,
+          email: currentUser.email,
+          displayName: currentUser.displayName || '',
+          photoURL: currentUser.photoURL || '',
+          status: 'Active',
+          createdAt: serverTimestamp(),
+          role: adminCandidate && verified ? 'admin' : 'user'
+        });
+      } else {
+        const existingRole = userSnap.data()?.role;
+        if (existingRole === 'admin') {
+          adminCandidate = true;
+          setIsAdmin(verified);
+          setNeedsAdminVerification(!verified);
+        } else if (adminCandidate && verified && existingRole !== 'admin') {
+          await setDoc(userRef, { role: 'admin' }, { merge: true });
+        }
+      }
+    } catch (error) {
+      console.warn("Notice: Firestore user sync skipped or offline:", error);
+    }
+
+    return {
+      isAdmin: adminCandidate && verified,
+      needsAdminVerification: adminCandidate && !verified
+    };
+  }, []);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       if (currentUser) {
-        setIsFirebaseAuthenticated(true);
-        // Clear any local demo session when a real Firebase session is active
         localStorage.removeItem('lensdrop_session_token');
-
-        let adminStatus = isAdminEmail(currentUser.email);
-        setUser(currentUser);
-        setIsAdmin(adminStatus);
-
-        // Save/sync user to Firestore (safe fail)
-        try {
-          const userRef = doc(db, 'users', currentUser.uid);
-          const userSnap = await getDoc(userRef);
-
-          if (!userSnap.exists()) {
-            await setDoc(userRef, {
-              uid: currentUser.uid,
-              email: currentUser.email,
-              displayName: currentUser.displayName || '',
-              photoURL: currentUser.photoURL || '',
-              status: 'Active',
-              createdAt: serverTimestamp(),
-              role: adminStatus ? 'admin' : 'user'
-            });
-          } else {
-            const existingRole = userSnap.data()?.role;
-            if (existingRole === 'admin') {
-              adminStatus = true;
-              setIsAdmin(true);
-            } else if (adminStatus && existingRole !== 'admin') {
-              await setDoc(userRef, { role: 'admin' }, { merge: true });
-            }
-          }
-        } catch (error) {
-          console.warn("Notice: Firestore user sync skipped or offline:", error);
-        }
+        await syncFirebaseUserState(currentUser);
       } else {
         setIsFirebaseAuthenticated(false);
+        setIsEmailVerified(false);
+        setIsAdmin(false);
+        setNeedsAdminVerification(false);
+
         const demoSession = readSavedDemoSession();
-        if (demoSession) {
-          setUser(demoSession);
-          setIsAdmin(demoSession.role === 'admin' || isAdminEmail(demoSession.email));
-        } else {
-          setUser(null);
-          setIsAdmin(false);
-        }
+        setUser(demoSession);
       }
 
       setLoading(false);
     });
     return unsubscribe;
-  }, []);
+  }, [syncFirebaseUserState]);
 
-  const loginWithGoogle = async () => {
+  const sendVerificationEmail = async () => {
+    if (!auth.currentUser) {
+      throw new Error('No authenticated user session found. Please sign in again.');
+    }
+    await sendEmailVerification(auth.currentUser, {
+      url: `${window.location.origin}/admin/verify-email`,
+      handleCodeInApp: false
+    });
+  };
+
+  const refreshVerificationStatus = async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    // Force refresh ID token so Firestore rules receive updated email_verified: true claim
+    await auth.currentUser.getIdToken(true);
+    const refreshedUser = auth.currentUser;
+    const status = await syncFirebaseUserState(refreshedUser);
+    return Boolean(refreshedUser.emailVerified && status.isAdmin);
+  };
+
+  const loginWithGoogle = async (): Promise<AuthResult> => {
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     try {
       const result = await signInWithPopup(auth, provider);
-      const adminStatus = isAdminEmail(result.user.email);
       localStorage.removeItem('lensdrop_session_token');
-      setIsFirebaseAuthenticated(true);
-      setUser(result.user);
-      setIsAdmin(adminStatus);
-      return result;
+      const status = await syncFirebaseUserState(result.user);
+      return {
+        user: result.user,
+        isAdmin: status.isAdmin,
+        needsAdminVerification: status.needsAdminVerification
+      };
     } catch (error: any) {
       if (error?.code === 'auth/unauthorized-domain' || error?.message?.includes('unauthorized-domain')) {
-        console.warn('Firebase Google Auth Notice: The current domain is not yet authorized in Firebase Console settings. Please add it to Firebase Console > Authentication > Settings > Authorized domains, or use Email/Password or Demo Admin login.');
+        console.warn('Firebase Google Auth Notice: The current domain is not yet authorized in Firebase Console settings. Please add it to Firebase Console > Authentication > Settings > Authorized domains, or sign in with Email & Password.');
       } else {
         console.error('Error signing in with Google:', error);
       }
@@ -159,47 +205,66 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  // Demo login strictly restricted to non-admin photographer preview only
   const loginWithDemo = async (
-    email = 'kusprince.raj@gmail.com', 
-    role = 'admin', 
-    displayName = 'Prince Raj'
+    email = 'demo.photographer@lensdrop.pro',
+    displayName = 'Demo Studio'
   ): Promise<LensDropUser> => {
     const emailLower = email.toLowerCase().trim();
-    const adminStatus = role === 'admin' || isAdminEmail(emailLower);
+    if (isAdminEmail(emailLower)) {
+      throw new Error('Admin accounts require verified Firebase authentication and email verification.');
+    }
     const demoUser: LensDropUser = {
       uid: `user_${emailLower.replace(/[^a-zA-Z0-9]/g, '_')}`,
       email: emailLower,
-      displayName: displayName || (emailLower === 'kusprince.raj@gmail.com' ? 'Prince Raj' : emailLower.split('@')[0]),
+      displayName: displayName || emailLower.split('@')[0],
       photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName || emailLower)}&background=6366f1&color=fff&bold=true`,
-      role: adminStatus ? 'admin' : 'user',
+      emailVerified: false,
+      role: 'user',
       isLocalSession: true,
       providerData: []
     };
 
     localStorage.setItem('lensdrop_session_token', JSON.stringify(demoUser));
     setIsFirebaseAuthenticated(false);
+    setIsEmailVerified(false);
+    setIsAdmin(false);
+    setNeedsAdminVerification(false);
     setUser(demoUser);
-    setIsAdmin(adminStatus);
 
     return demoUser;
   };
 
-  const loginWithEmail = async (email: string, pass: string) => {
+  const loginWithEmail = async (email: string, pass: string): Promise<AuthResult> => {
     try {
       const result = await signInWithEmailAndPassword(auth, email.trim(), pass);
-      const adminStatus = isAdminEmail(result.user.email);
       localStorage.removeItem('lensdrop_session_token');
-      setIsFirebaseAuthenticated(true);
-      setUser(result.user);
-      setIsAdmin(adminStatus);
-      return { user: result.user, isAdmin: adminStatus };
+      const status = await syncFirebaseUserState(result.user);
+
+      // If this is an admin email that hasn't been verified yet, send verification email automatically
+      if (status.needsAdminVerification) {
+        try {
+          await sendEmailVerification(result.user, {
+            url: `${window.location.origin}/admin/verify-email`,
+            handleCodeInApp: false
+          });
+        } catch (verifyErr) {
+          console.warn('Auto verification email skipped (rate-limited or already sent):', verifyErr);
+        }
+      }
+
+      return {
+        user: result.user,
+        isAdmin: status.isAdmin,
+        needsAdminVerification: status.needsAdminVerification
+      };
     } catch (error) {
       console.error('Error signing in with Email:', error);
       throw error;
     }
   };
 
-  const signupWithEmail = async (email: string, pass: string, fullName?: string) => {
+  const signupWithEmail = async (email: string, pass: string, fullName?: string): Promise<AuthResult> => {
     try {
       const result = await createUserWithEmailAndPassword(auth, email.trim(), pass);
       if (fullName && fullName.trim()) {
@@ -211,12 +276,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           console.warn('Could not set displayName on auth user:', profileErr);
         }
       }
-      const adminStatus = isAdminEmail(result.user.email);
       localStorage.removeItem('lensdrop_session_token');
-      setIsFirebaseAuthenticated(true);
-      setUser(result.user);
-      setIsAdmin(adminStatus);
-      return { user: result.user, isAdmin: adminStatus };
+
+      // Send verification email right after signup
+      try {
+        await sendEmailVerification(result.user, {
+          url: `${window.location.origin}/admin/verify-email`,
+          handleCodeInApp: false
+        });
+      } catch (verifyErr) {
+        console.warn('Could not send initial verification email:', verifyErr);
+      }
+
+      const status = await syncFirebaseUserState(result.user);
+      return {
+        user: result.user,
+        isAdmin: status.isAdmin,
+        needsAdminVerification: status.needsAdminVerification
+      };
     } catch (error) {
       console.error('Error signing up with Email:', error);
       throw error;
@@ -237,6 +314,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       localStorage.removeItem('lensdrop_session_token');
       setUser(null);
       setIsAdmin(false);
+      setIsEmailVerified(false);
+      setNeedsAdminVerification(false);
       setIsFirebaseAuthenticated(false);
       await signOut(auth);
     } catch (error) {
@@ -249,10 +328,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user, 
       loading,
       isAdmin,
+      isEmailVerified,
+      needsAdminVerification,
       isFirebaseAuthenticated,
       loginWithGoogle, 
       loginWithEmail, 
       signupWithEmail,
+      sendVerificationEmail,
+      refreshVerificationStatus,
       resetPassword,
       loginWithDemo,
       logout,

@@ -7,7 +7,7 @@ import { FirebaseDomainNotice } from '../components/FirebaseDomainNotice';
 import { notify } from '../lib/toast';
 
 export function Signup() {
-  const { user, isAdmin, loading: authLoading, signupWithEmail, loginWithGoogle, loginWithDemo } = useAuth();
+  const { user, isAdmin, needsAdminVerification, loading: authLoading, signupWithEmail, loginWithGoogle } = useAuth();
   const navigate = useNavigate();
   
   const [fullName, setFullName] = useState('');
@@ -22,6 +22,9 @@ export function Signup() {
 
   if (authLoading) return null;
   if (user) {
+    if (needsAdminVerification) {
+      return <Navigate to="/admin/verify-email" replace />;
+    }
     if (isAdmin) {
       return <Navigate to="/admin/dashboard" replace />;
     }
@@ -45,8 +48,11 @@ export function Signup() {
     setLoading(true);
 
     try {
-      const { isAdmin: signedUpIsAdmin } = await signupWithEmail(email, password, fullName);
-      if (signedUpIsAdmin) {
+      const result = await signupWithEmail(email, password, fullName);
+      if (result.needsAdminVerification) {
+        notify.success('Verification email sent! Please verify your inbox to access the Admin Panel.');
+        navigate('/admin/verify-email');
+      } else if (result.isAdmin) {
         notify.success('Admin account created');
         navigate('/admin/dashboard');
       } else {
@@ -71,28 +77,16 @@ export function Signup() {
     }
   };
 
-  const handleQuickAdminDemo = async () => {
-    setLoading(true);
-    try {
-      await loginWithDemo('kusprince.raj@gmail.com', 'admin', 'Prince Raj');
-      notify.success('Signed in as Admin (kusprince.raj@gmail.com)');
-      navigate('/admin/dashboard');
-    } catch {
-      notify.error('Admin sign in failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleGoogleLogin = async () => {
     setError('');
     setIsUnauthorizedDomain(false);
     setLoading(true);
     try {
       const result = await loginWithGoogle();
-      const userEmail = result?.user?.email?.toLowerCase();
-
-      if (userEmail === 'pkskkumar900@gmail.com' || userEmail === 'kusprince.raj@gmail.com') {
+      if (result.needsAdminVerification) {
+        notify.success('Please verify your email to enter the Admin Panel.');
+        navigate('/admin/verify-email');
+      } else if (result.isAdmin) {
         navigate('/admin/dashboard');
       } else {
         navigate('/dashboard');
@@ -139,7 +133,6 @@ export function Signup() {
 
         {isUnauthorizedDomain && (
           <FirebaseDomainNotice 
-            onUseDemoAdmin={handleQuickAdminDemo}
             onUseEmailFallback={() => setIsUnauthorizedDomain(false)}
           />
         )}

@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { Navigate, Link, useNavigate } from 'react-router-dom';
-import { Camera, Mail, Lock, Eye, EyeOff, Loader2, ShieldCheck, Sparkles } from 'lucide-react';
+import { Camera, Mail, Lock, Eye, EyeOff, Loader2, ShieldCheck } from 'lucide-react';
 import { motion } from 'motion/react';
 import { FirebaseDomainNotice } from '../components/FirebaseDomainNotice';
 import { notify } from '../lib/toast';
 
 export function Login() {
-  const { user, isAdmin, loading: authLoading, loginWithEmail, loginWithGoogle, loginWithDemo, resetPassword } = useAuth();
+  const { user, isAdmin, needsAdminVerification, loading: authLoading, loginWithEmail, loginWithGoogle, loginWithDemo, resetPassword } = useAuth();
   const navigate = useNavigate();
   
   const [email, setEmail] = useState('');
@@ -19,6 +19,9 @@ export function Login() {
 
   if (authLoading) return null;
   if (user) {
+    if (needsAdminVerification) {
+      return <Navigate to="/admin/verify-email" replace />;
+    }
     if (isAdmin) {
       return <Navigate to="/admin/dashboard" replace />;
     }
@@ -31,8 +34,11 @@ export function Login() {
     setLoading(true);
 
     try {
-      const { isAdmin: loggedInIsAdmin } = await loginWithEmail(email, password);
-      if (loggedInIsAdmin) {
+      const result = await loginWithEmail(email, password);
+      if (result.needsAdminVerification) {
+        notify.success('Verification email sent. Please verify your email to enter the Admin Panel.');
+        navigate('/admin/verify-email');
+      } else if (result.isAdmin) {
         notify.success('Signed in to Super Admin Console');
         navigate('/admin/dashboard');
       } else {
@@ -41,11 +47,11 @@ export function Login() {
     } catch (err: any) {
       let errorMessage = 'Authentication failed. Please try again.';
       if (err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found') {
-        errorMessage = 'Invalid email or password. If you have not created an account with a password yet, sign up first or use Instant 1-Click Access above.';
+        errorMessage = 'Invalid email or password. If you have not created a password account yet, sign up first.';
       } else if (err.code === 'auth/invalid-email') {
         errorMessage = 'Please enter a valid email address.';
       } else if (err.code === 'auth/operation-not-allowed') {
-        errorMessage = 'Email/Password sign-in is disabled in Firebase Console. Enable it under Authentication → Sign-in method, or use Instant 1-Click Access above.';
+        errorMessage = 'Email/Password sign-in is disabled in Firebase Console. Enable it under Authentication → Sign-in method.';
       } else if (err.code === 'auth/too-many-requests') {
         errorMessage = 'Too many failed attempts. Please wait a moment or click Forgot Password.';
       } else if (err.message) {
@@ -74,23 +80,10 @@ export function Login() {
     }
   };
 
-  const handleQuickAdminDemo = async () => {
-    setLoading(true);
-    try {
-      await loginWithDemo('kusprince.raj@gmail.com', 'admin', 'Prince Raj');
-      notify.success('Signed in as Admin (kusprince.raj@gmail.com)');
-      navigate('/admin/dashboard');
-    } catch {
-      notify.error('Admin sign in failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleQuickPhotographerDemo = async () => {
     setLoading(true);
     try {
-      await loginWithDemo('demo.photographer@lensdrop.pro', 'user', 'Demo Studio');
+      await loginWithDemo('demo.photographer@lensdrop.pro', 'Demo Studio');
       notify.success('Signed in as Photographer Studio');
       navigate('/dashboard');
     } catch {
@@ -106,9 +99,10 @@ export function Login() {
     setLoading(true);
     try {
       const result = await loginWithGoogle();
-      const userEmail = result?.user?.email?.toLowerCase();
-
-      if (userEmail === 'pkskkumar900@gmail.com' || userEmail === 'kusprince.raj@gmail.com') {
+      if (result.needsAdminVerification) {
+        notify.success('Please verify your email to enter the Admin Panel.');
+        navigate('/admin/verify-email');
+      } else if (result.isAdmin) {
         notify.success('Signed in to Super Admin Console');
         navigate('/admin/dashboard');
       } else {
@@ -119,7 +113,7 @@ export function Login() {
       if (err?.code === 'auth/unauthorized-domain' || err?.message?.includes('auth/unauthorized-domain')) {
         console.warn("Google Auth Notice (Domain not authorized in Firebase Console):", err.message);
         setIsUnauthorizedDomain(true);
-        errorMessage = 'Firebase Google Sign-In: Unauthorized domain. Please see resolution steps below, or use Instant 1-Click Access.';
+        errorMessage = 'Firebase Google Sign-In: Unauthorized domain. Add this domain in Firebase Console, or sign in with Email & Password.';
       } else if (err?.code === 'auth/popup-closed-by-user') {
         errorMessage = 'Sign-in popup was closed before completing.';
       } else {
@@ -154,37 +148,17 @@ export function Login() {
           Enter your details to access your dashboard.
         </p>
 
-        {/* Instant 1-Click Fast Access Card */}
-        <div className="mb-6 p-3.5 rounded-2xl bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-pink-500/10 border border-indigo-500/20 text-left">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center text-white shadow shrink-0">
-                <Sparkles className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                  Instant 1-Click Access
-                </p>
-                <p className="text-xs font-semibold text-gray-900 dark:text-white truncate">
-                  Prince Raj <span className="text-[11px] font-normal text-gray-500 dark:text-slate-400">(Admin)</span>
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleQuickAdminDemo}
-              disabled={loading}
-              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow transition-all hover:scale-[1.02] active:scale-[0.98] shrink-0"
-            >
-              Sign In
-            </button>
-          </div>
+        <div className="mb-6 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-gray-200 dark:border-slate-700/70 flex items-center gap-2.5 text-left">
+          <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <p className="text-xs text-gray-600 dark:text-slate-300">
+            Admin panel access requires a verified email address.
+          </p>
         </div>
 
         {isUnauthorizedDomain && (
           <FirebaseDomainNotice 
-            onUseDemoAdmin={handleQuickAdminDemo}
             onUseDemoPhotographer={handleQuickPhotographerDemo}
+            onUseEmailFallback={() => setIsUnauthorizedDomain(false)}
           />
         )}
 
