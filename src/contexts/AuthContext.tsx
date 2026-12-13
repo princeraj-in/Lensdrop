@@ -13,10 +13,15 @@ import {
 import { doc, setDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 
-const ADMIN_EMAILS = [
+export const ADMIN_EMAILS = [
   'kusprince.raj@gmail.com',
   'pkskkumar900@gmail.com'
 ];
+
+export function isAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return ADMIN_EMAILS.includes(email.toLowerCase().trim());
+}
 
 export interface LensDropUser {
   uid: string;
@@ -25,15 +30,17 @@ export interface LensDropUser {
   photoURL: string | null;
   role?: string;
   isLocalSession?: boolean;
+  providerData?: Array<{ providerId: string }>;
 }
 
 interface AuthContextType {
   user: User | LensDropUser | null;
   loading: boolean;
   isAdmin: boolean;
+  isFirebaseAuthenticated: boolean;
   loginWithGoogle: () => Promise<any>;
-  loginWithEmail: (email: string, pass: string) => Promise<void>;
-  signupWithEmail: (email: string, pass: string, fullName?: string) => Promise<void>;
+  loginWithEmail: (email: string, pass: string) => Promise<{ user: User; isAdmin: boolean }>;
+  signupWithEmail: (email: string, pass: string, fullName?: string) => Promise<{ user: User; isAdmin: boolean }>;
   resetPassword: (email: string) => Promise<void>;
   loginWithDemo: (email?: string, role?: string, displayName?: string) => Promise<LensDropUser>;
   logout: () => Promise<void>;
@@ -42,111 +49,90 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
+function readSavedDemoSession(): LensDropUser | null {
+  try {
+    const savedSession = localStorage.getItem('lensdrop_session_token');
+    if (savedSession) {
+      const parsed = JSON.parse(savedSession);
+      if (parsed?.email && parsed?.isLocalSession) {
+        const emailLower = parsed.email.toLowerCase().trim();
+        const adminStatus = parsed.role === 'admin' || isAdminEmail(emailLower);
+        return {
+          uid: parsed.uid || `user_${emailLower.replace(/[^a-zA-Z0-9]/g, '_')}`,
+          email: parsed.email,
+          displayName: parsed.displayName || (emailLower === 'kusprince.raj@gmail.com' ? 'Prince Raj' : parsed.email.split('@')[0]),
+          photoURL: parsed.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(parsed.displayName || parsed.email)}&background=6366f1&color=fff&bold=true`,
+          role: adminStatus ? 'admin' : 'user',
+          isLocalSession: true,
+          providerData: []
+        };
+      }
+    }
+  } catch {
+    // ignore corrupted local session
+  }
+  return null;
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | LensDropUser | null>(() => {
-    try {
-      const savedSession = localStorage.getItem('lensdrop_session_token');
-      if (savedSession) {
-        const parsed = JSON.parse(savedSession);
-        if (parsed?.email) {
-          const emailLower = parsed.email.toLowerCase();
-          const adminStatus = parsed.role === 'admin' || ADMIN_EMAILS.includes(emailLower);
-          return {
-            uid: parsed.uid || `user_${emailLower.replace(/[^a-zA-Z0-9]/g, '_')}`,
-            email: parsed.email,
-            displayName: parsed.displayName || (emailLower === 'kusprince.raj@gmail.com' ? 'Prince Raj' : parsed.email.split('@')[0]),
-            photoURL: parsed.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(parsed.displayName || parsed.email)}&background=6366f1&color=fff&bold=true`,
-            role: adminStatus ? 'admin' : 'user',
-            isLocalSession: true
-          };
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return null;
-  });
+  const [user, setUser] = useState<User | LensDropUser | null>(() => readSavedDemoSession());
   const [loading, setLoading] = useState(true);
+  const [isFirebaseAuthenticated, setIsFirebaseAuthenticated] = useState(false);
   const [isAdmin, setIsAdmin] = useState<boolean>(() => {
-    try {
-      const savedSession = localStorage.getItem('lensdrop_session_token');
-      if (savedSession) {
-        const parsed = JSON.parse(savedSession);
-        if (parsed?.email) {
-          return parsed.role === 'admin' || ADMIN_EMAILS.includes(parsed.email.toLowerCase());
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return false;
+    const saved = readSavedDemoSession();
+    return saved ? (saved.role === 'admin' || isAdminEmail(saved.email)) : false;
   });
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       if (currentUser) {
-        setUser(currentUser);
-        const userEmail = currentUser.email?.toLowerCase() || '';
-        const adminStatus = ADMIN_EMAILS.includes(userEmail);
-        setIsAdmin(adminStatus);
-        
-        localStorage.setItem('lensdrop_session_token', JSON.stringify({
-          uid: currentUser.uid,
-          email: currentUser.email,
-          displayName: currentUser.displayName,
-          photoURL: currentUser.photoURL,
-          role: adminStatus ? 'admin' : 'user'
-        }));
+        setIsFirebaseAuthenticated(true);
+        // Clear any local demo session when a real Firebase session is active
+        localStorage.removeItem('lensdrop_session_token');
 
-        // Save user to Firestore (safe fail)
+        let adminStatus = isAdminEmail(currentUser.email);
+        setUser(currentUser);
+        setIsAdmin(adminStatus);
+
+        // Save/sync user to Firestore (safe fail)
         try {
           const userRef = doc(db, 'users', currentUser.uid);
           const userSnap = await getDoc(userRef);
-          
+
           if (!userSnap.exists()) {
             await setDoc(userRef, {
               uid: currentUser.uid,
               email: currentUser.email,
               displayName: currentUser.displayName || '',
               photoURL: currentUser.photoURL || '',
+              status: 'Active',
               createdAt: serverTimestamp(),
               role: adminStatus ? 'admin' : 'user'
             });
-          } else if (adminStatus && userSnap.data()?.role !== 'admin') {
-            await setDoc(userRef, { role: 'admin' }, { merge: true });
+          } else {
+            const existingRole = userSnap.data()?.role;
+            if (existingRole === 'admin') {
+              adminStatus = true;
+              setIsAdmin(true);
+            } else if (adminStatus && existingRole !== 'admin') {
+              await setDoc(userRef, { role: 'admin' }, { merge: true });
+            }
           }
         } catch (error) {
           console.warn("Notice: Firestore user sync skipped or offline:", error);
         }
       } else {
-        // Firebase has no active session. Check if we have an active local/demo session.
-        try {
-          const savedSession = localStorage.getItem('lensdrop_session_token');
-          if (savedSession) {
-            const parsed = JSON.parse(savedSession);
-            if (parsed?.email) {
-              const emailLower = parsed.email.toLowerCase();
-              const adminStatus = parsed.role === 'admin' || ADMIN_EMAILS.includes(emailLower);
-              setUser({
-                uid: parsed.uid || `user_${emailLower.replace(/[^a-zA-Z0-9]/g, '_')}`,
-                email: parsed.email,
-                displayName: parsed.displayName || (emailLower === 'kusprince.raj@gmail.com' ? 'Prince Raj' : parsed.email.split('@')[0]),
-                photoURL: parsed.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(parsed.displayName || parsed.email)}&background=6366f1&color=fff&bold=true`,
-                role: adminStatus ? 'admin' : 'user',
-                isLocalSession: true
-              });
-              setIsAdmin(adminStatus);
-              setLoading(false);
-              return;
-            }
-          }
-        } catch {
-          // ignore
+        setIsFirebaseAuthenticated(false);
+        const demoSession = readSavedDemoSession();
+        if (demoSession) {
+          setUser(demoSession);
+          setIsAdmin(demoSession.role === 'admin' || isAdminEmail(demoSession.email));
+        } else {
+          setUser(null);
+          setIsAdmin(false);
         }
-        setUser(null);
-        setIsAdmin(false);
       }
-      
+
       setLoading(false);
     });
     return unsubscribe;
@@ -157,7 +143,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     provider.setCustomParameters({ prompt: 'select_account' });
     try {
       const result = await signInWithPopup(auth, provider);
+      const adminStatus = isAdminEmail(result.user.email);
+      localStorage.removeItem('lensdrop_session_token');
+      setIsFirebaseAuthenticated(true);
       setUser(result.user);
+      setIsAdmin(adminStatus);
       return result;
     } catch (error: any) {
       if (error?.code === 'auth/unauthorized-domain' || error?.message?.includes('unauthorized-domain')) {
@@ -175,34 +165,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     displayName = 'Prince Raj'
   ): Promise<LensDropUser> => {
     const emailLower = email.toLowerCase().trim();
-    const adminStatus = role === 'admin' || ADMIN_EMAILS.includes(emailLower);
+    const adminStatus = role === 'admin' || isAdminEmail(emailLower);
     const demoUser: LensDropUser = {
       uid: `user_${emailLower.replace(/[^a-zA-Z0-9]/g, '_')}`,
       email: emailLower,
       displayName: displayName || (emailLower === 'kusprince.raj@gmail.com' ? 'Prince Raj' : emailLower.split('@')[0]),
       photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName || emailLower)}&background=6366f1&color=fff&bold=true`,
       role: adminStatus ? 'admin' : 'user',
-      isLocalSession: true
+      isLocalSession: true,
+      providerData: []
     };
-    
+
     localStorage.setItem('lensdrop_session_token', JSON.stringify(demoUser));
+    setIsFirebaseAuthenticated(false);
     setUser(demoUser);
     setIsAdmin(adminStatus);
-    
-    // Attempt background sync to Firestore if possible
-    try {
-      const userRef = doc(db, 'users', demoUser.uid);
-      await setDoc(userRef, {
-        uid: demoUser.uid,
-        email: demoUser.email,
-        displayName: demoUser.displayName,
-        photoURL: demoUser.photoURL,
-        role: demoUser.role,
-        lastLogin: serverTimestamp()
-      }, { merge: true });
-    } catch {
-      // Safe fallback
-    }
 
     return demoUser;
   };
@@ -210,7 +187,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loginWithEmail = async (email: string, pass: string) => {
     try {
       const result = await signInWithEmailAndPassword(auth, email.trim(), pass);
+      const adminStatus = isAdminEmail(result.user.email);
+      localStorage.removeItem('lensdrop_session_token');
+      setIsFirebaseAuthenticated(true);
       setUser(result.user);
+      setIsAdmin(adminStatus);
+      return { user: result.user, isAdmin: adminStatus };
     } catch (error) {
       console.error('Error signing in with Email:', error);
       throw error;
@@ -229,7 +211,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           console.warn('Could not set displayName on auth user:', profileErr);
         }
       }
+      const adminStatus = isAdminEmail(result.user.email);
+      localStorage.removeItem('lensdrop_session_token');
+      setIsFirebaseAuthenticated(true);
       setUser(result.user);
+      setIsAdmin(adminStatus);
+      return { user: result.user, isAdmin: adminStatus };
     } catch (error) {
       console.error('Error signing up with Email:', error);
       throw error;
@@ -250,6 +237,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       localStorage.removeItem('lensdrop_session_token');
       setUser(null);
       setIsAdmin(false);
+      setIsFirebaseAuthenticated(false);
       await signOut(auth);
     } catch (error) {
       console.error('Error signing out:', error);
@@ -261,6 +249,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user, 
       loading,
       isAdmin,
+      isFirebaseAuthenticated,
       loginWithGoogle, 
       loginWithEmail, 
       signupWithEmail,

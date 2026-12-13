@@ -3,9 +3,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { Navigate } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { motion } from 'motion/react';
-import { collection, getDocs } from 'firebase/firestore';
-import { db } from '../../firebase';
 import { Loader } from '../../components/Loader';
+import { fetchAdminData } from '../../lib/adminData';
 
 export function AdminEvents() {
   const { user, isAdmin, loading: authLoading } = useAuth();
@@ -14,29 +13,41 @@ export function AdminEvents() {
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (authLoading) return;
+    if (!user || !isAdmin) {
+      setLoading(false);
+      return;
+    }
 
-    const fetchEvents = async () => {
+    let cancelled = false;
+    const loadEvents = async () => {
       try {
-        const eventsSnap = await getDocs(collection(db, 'events'));
-        const eventsData = eventsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setEvents(eventsData);
+        const result = await fetchAdminData(user);
+        if (!cancelled) {
+          setEvents(result.events);
+        }
       } catch (error) {
         console.error("Error fetching events:", error);
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
-    fetchEvents();
-  }, [isAdmin]);
+    loadEvents();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, isAdmin, authLoading]);
 
   const filteredEvents = events.filter(e => 
     (e.title?.toLowerCase() || '').includes(searchQuery.toLowerCase())
   );
 
-  if (authLoading || loading) return <Loader />;
+  if (authLoading) return <Loader />;
   if (!user || !isAdmin) return <Navigate to="/dashboard" replace />;
+  if (loading) return <Loader />;
 
   return (
     <motion.div 
@@ -81,31 +92,30 @@ export function AdminEvents() {
             </thead>
             <tbody className="bg-slate-900/30 divide-y divide-slate-800">
               {filteredEvents.map((e) => {
-                const photos = e.images || [];
+                const photos = Array.isArray(e.images) ? e.images : [];
                 const pendingCount = photos.filter((p: any) => p.status === 'pending').length;
-                const approvedCount = photos.filter((p: any) => p.status === 'approved' || !p.status).length;
 
                 return (
                   <tr key={e.id} className="hover:bg-slate-800/30 transition-colors">
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-400">{e.id}</td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-400 font-mono">{e.id}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-white">{e.title || 'Untitled'}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm">
                       {e.moderationEnabled ? (
-                        <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                        <span className="text-xs font-medium text-emerald-400">
                           Approval Queue
                         </span>
                       ) : (
-                        <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-400 border border-slate-700">
+                        <span className="text-xs font-medium text-slate-400">
                           Auto-Publish
                         </span>
                       )}
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-400">{e.createdBy || 'Unknown'}</td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-400">{e.createdBy || e.photographerId || 'Unknown'}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-300">
                       <span className="font-semibold text-white">{photos.length}</span>
                       {pendingCount > 0 && (
-                        <span className="ml-2 text-xs text-amber-400 font-medium bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/20">
-                          {pendingCount} pending
+                        <span className="ml-2 text-xs text-amber-400 font-medium">
+                          · {pendingCount} pending
                         </span>
                       )}
                     </td>

@@ -1,10 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { Navigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { Save } from 'lucide-react';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { auth, db } from '../../firebase';
 import { notify } from '../../lib/toast';
 import { Loader } from '../../components/Loader';
+
+const LOCAL_SETTINGS_KEY = 'lensdrop_platform_settings';
 
 export function AdminSettings() {
   const { user, isAdmin, loading: authLoading } = useAuth();
@@ -13,13 +17,62 @@ export function AdminSettings() {
   const [allowSignups, setAllowSignups] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const handleSave = () => {
+  useEffect(() => {
+    if (!user || !isAdmin) return;
+
+    const loadSettings = async () => {
+      // Load local settings first for instant display
+      try {
+        const raw = localStorage.getItem(LOCAL_SETTINGS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (typeof parsed.maintenanceMode === 'boolean') setMaintenanceMode(parsed.maintenanceMode);
+          if (typeof parsed.allowSignups === 'boolean') setAllowSignups(parsed.allowSignups);
+        }
+      } catch {
+        // ignore
+      }
+
+      if (auth.currentUser) {
+        try {
+          const snap = await getDoc(doc(db, 'settings', 'platform'));
+          if (snap.exists()) {
+            const data = snap.data();
+            if (typeof data.maintenanceMode === 'boolean') setMaintenanceMode(data.maintenanceMode);
+            if (typeof data.allowSignups === 'boolean') setAllowSignups(data.allowSignups);
+          }
+        } catch {
+          // safe fallback to local settings
+        }
+      }
+    };
+
+    loadSettings();
+  }, [user, isAdmin]);
+
+  const handleSave = async () => {
     setSaving(true);
-    // Simulate save
-    setTimeout(() => {
-      setSaving(false);
+    try {
+      const payload = { maintenanceMode, allowSignups };
+      localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(payload));
+
+      if (auth.currentUser) {
+        try {
+          await setDoc(doc(db, 'settings', 'platform'), {
+            ...payload,
+            updatedAt: serverTimestamp(),
+            updatedBy: auth.currentUser.uid
+          }, { merge: true });
+        } catch (err) {
+          console.warn('Firestore settings save skipped:', err);
+        }
+      }
       notify.success("Settings saved successfully.");
-    }, 800);
+    } catch {
+      notify.error("Failed to save settings.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   if (authLoading) return <Loader />;
@@ -79,6 +132,7 @@ export function AdminSettings() {
 
         <div className="p-6 border-t border-slate-800 flex justify-end">
           <button
+            type="button"
             onClick={handleSave}
             disabled={saving}
             className="flex items-center justify-center gap-2 px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-xl transition-all shadow-md disabled:opacity-50 disabled:cursor-not-allowed"

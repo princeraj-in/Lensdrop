@@ -7,7 +7,7 @@ import { FirebaseDomainNotice } from '../components/FirebaseDomainNotice';
 import { notify } from '../lib/toast';
 
 export function Signup() {
-  const { user, loading: authLoading, signupWithEmail, loginWithGoogle, loginWithDemo } = useAuth();
+  const { user, isAdmin, loading: authLoading, signupWithEmail, loginWithGoogle, loginWithDemo } = useAuth();
   const navigate = useNavigate();
   
   const [fullName, setFullName] = useState('');
@@ -22,15 +22,7 @@ export function Signup() {
 
   if (authLoading) return null;
   if (user) {
-    const sessionToken = localStorage.getItem('lensdrop_session_token');
-    let isAdminRole = false;
-    if (sessionToken) {
-      try {
-        const parsed = JSON.parse(sessionToken);
-        isAdminRole = parsed.role === 'admin';
-      } catch (e) {}
-    }
-    if (user.email === 'pkskkumar900@gmail.com' || isAdminRole) {
+    if (isAdmin) {
       return <Navigate to="/admin/dashboard" replace />;
     }
     return <Navigate to="/dashboard" replace />;
@@ -53,16 +45,11 @@ export function Signup() {
     setLoading(true);
 
     try {
-      await signupWithEmail(email, password, fullName);
-      let sessionConfig = { role: 'user' };
-
-      const lowerEmail = email.toLowerCase().trim();
-      if (lowerEmail === 'pkskkumar900@gmail.com' || lowerEmail === 'kusprince.raj@gmail.com') {
-        sessionConfig.role = 'admin';
-        localStorage.setItem('lensdrop_session_token', JSON.stringify(sessionConfig));
+      const { isAdmin: signedUpIsAdmin } = await signupWithEmail(email, password, fullName);
+      if (signedUpIsAdmin) {
+        notify.success('Admin account created');
         navigate('/admin/dashboard');
       } else {
-        localStorage.setItem('lensdrop_session_token', JSON.stringify(sessionConfig));
         navigate('/dashboard');
       }
     } catch (err: any) {
@@ -73,6 +60,8 @@ export function Signup() {
         errorMessage = 'Password should be at least 6 characters.';
       } else if (err.code === 'auth/invalid-email') {
         errorMessage = 'Please enter a valid email address.';
+      } else if (err.code === 'auth/operation-not-allowed') {
+        errorMessage = 'Email/Password sign-up is disabled in Firebase Console. Please enable it under Authentication → Sign-in method.';
       } else if (err.message) {
         errorMessage = err.message;
       }
@@ -103,14 +92,9 @@ export function Signup() {
       const result = await loginWithGoogle();
       const userEmail = result?.user?.email?.toLowerCase();
 
-      let sessionConfig = { role: 'user' };
-
       if (userEmail === 'pkskkumar900@gmail.com' || userEmail === 'kusprince.raj@gmail.com') {
-        sessionConfig.role = 'admin';
-        localStorage.setItem('lensdrop_session_token', JSON.stringify(sessionConfig));
         navigate('/admin/dashboard');
       } else {
-        localStorage.setItem('lensdrop_session_token', JSON.stringify(sessionConfig));
         navigate('/dashboard');
       }
     } catch (err: any) {

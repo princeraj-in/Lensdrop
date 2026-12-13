@@ -1,5 +1,72 @@
 {
   "entities": {
+    "User": {
+      "title": "User",
+      "description": "Registered LensDrop photographer or administrator account",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth user ID"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "User email address"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Public display or studio name"
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Avatar image URL"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"],
+          "description": "Authorization role"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Active", "Banned"],
+          "description": "Account status managed by administrators"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account creation timestamp"
+        }
+      },
+      "required": ["uid", "email", "role"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global system configuration managed by Super Admins",
+      "type": "object",
+      "properties": {
+        "maintenanceMode": {
+          "type": "boolean",
+          "description": "Disables non-admin access when enabled"
+        },
+        "allowSignups": {
+          "type": "boolean",
+          "description": "Controls whether new users can register"
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of admin who last updated settings"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp"
+        }
+      },
+      "required": ["maintenanceMode", "allowSignups"]
+    },
     "Event": {
       "title": "Event",
       "description": "A wedding or photography event",
@@ -15,6 +82,7 @@
         },
         "title": {
           "type": "string",
+          "maxLength": 120,
           "description": "Title of the event"
         },
         "moderationEnabled": {
@@ -45,10 +113,12 @@
       "properties": {
         "url": {
           "type": "string",
+          "maxLength": 1000,
           "description": "Download URL of the photo"
         },
         "name": {
           "type": "string",
+          "maxLength": 200,
           "description": "Original file name"
         },
         "size": {
@@ -65,6 +135,18 @@
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/User"
+      },
+      "description": "Stores user profile, role, and account status"
+    },
+    "/settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/PlatformSettings"
+      },
+      "description": "Stores platform-wide admin configuration"
+    },
     "/events/{eventId}": {
       "schema": {
         "$ref": "#/entities/Event"

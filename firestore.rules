@@ -2,35 +2,35 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // ===============================================================
-    // Assumed Data Model
-    // ===============================================================
-    //
-    // Collection: events
-    // Document ID: auto-generated
-    // Fields:
-    //   - photographerId: string (required) - UID of the creator
-    //   - title: string (required) - Event title
-    //   - date: timestamp (optional) - Event date
-    //   - createdAt: timestamp (required) - Creation time
-    //
-    // Collection: events/{eventId}/photos
-    // Document ID: auto-generated
-    // Fields:
-    //   - url: string (required) - Photo URL
-    //   - name: string (required) - File name
-    //   - size: number (required) - File size
-    //   - uploadedAt: timestamp (required) - Upload time
-    //
-    // ===============================================================
-
     // Helper Functions
     function isAuthenticated() {
       return request.auth != null;
     }
 
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isVerifiedAdminEmail() {
+      return isAuthenticated() &&
+             request.auth.token.email is string &&
+             request.auth.token.email_verified == true &&
+             (
+               request.auth.token.email == 'kusprince.raj@gmail.com' ||
+               request.auth.token.email == 'pkskkumar900@gmail.com'
+             );
+    }
+
+    function isAdmin() {
+      return isVerifiedAdminEmail() || (
+        isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+      );
     }
 
     function hasRequiredFields(fields) {
@@ -41,13 +41,15 @@ service cloud.firestore {
       return request.resource.data.keys().hasOnly(fields);
     }
 
-    function isValidEvent(data) {
-      return hasRequiredFields(['photographerId', 'title', 'createdAt']) &&
-             hasOnlyAllowedFields(['photographerId', 'title', 'date', 'createdAt']) &&
-             data.photographerId is string &&
-             data.title is string && data.title.size() > 0 && data.title.size() < 100 &&
-             data.createdAt is timestamp &&
-             (!('date' in data) || data.date is timestamp);
+    function isValidUserCreate(userId, data) {
+      return hasRequiredFields(['uid', 'email', 'role']) &&
+             hasOnlyAllowedFields(['uid', 'email', 'displayName', 'photoURL', 'role', 'status', 'createdAt', 'lastLogin']) &&
+             data.uid == userId &&
+             data.email is string && data.email.size() > 0 && data.email.size() <= 254 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+             (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000)) &&
+             (!('status' in data) || data.status in ['Active', 'Banned']) &&
+             (data.role == 'user' || (data.role == 'admin' && isVerifiedAdminEmail()));
     }
 
     function isValidPhoto(data) {
@@ -67,43 +69,69 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && request.auth.uid == userId;
-      allow update: if isAuthenticated() && request.auth.uid == userId;
-      allow delete: if isAuthenticated() && request.auth.uid == userId;
+      // PII isolation: users can only read their own record; admins can read & list all users
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUserCreate(userId, request.resource.data);
+
+      // Admins can manage user status/roles; users can only edit their own non-privileged profile fields
+      allow update: if isValidId(userId) && (
+        isAdmin() ||
+        (
+          isOwner(userId) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'status', 'uid', 'createdAt'])
+        )
+      );
+
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isAuthenticated();
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(settingId) && isAdmin();
     }
 
     match /events/{eventId} {
-      // Explicitly allowing public read as requested for the Guest Gallery
+      // Public read for Guest Gallery
       allow read: if true;
-      
-      allow create: if isAuthenticated() && (
+
+      allow create: if isValidId(eventId) && isAuthenticated() && (
         (request.resource.data.photographerId == request.auth.uid) ||
         (request.resource.data.createdBy == request.auth.uid)
       );
-                    
-      // Event owner can update all event settings, moderation, images, etc.
-      // Non-owners (guests) can append to the images list
-      allow update: if isEventOwner(resource.data) ||
-                    (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['images']));
-                    
-      allow delete: if isEventOwner(resource.data);
+
+      // Event owner or admin can update settings/moderation/images; guests can append images
+      allow update: if isValidId(eventId) && (
+        isEventOwner(resource.data) ||
+        isAdmin() ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['images']))
+      );
+
+      allow delete: if isValidId(eventId) && (isEventOwner(resource.data) || isAdmin());
 
       match /photos/{photoId} {
-        // Explicitly allowing public read as requested by the user for the Guest Gallery
+        // Public read for Guest Gallery
         allow read: if true;
-        
-        allow create: if isAuthenticated() && 
-                      isValidPhoto(request.resource.data) &&
-                      get(/databases/$(database)/documents/events/$(eventId)).data.photographerId == request.auth.uid;
-                      
-        allow update: if isAuthenticated() && 
-                      isValidPhoto(request.resource.data) &&
-                      get(/databases/$(database)/documents/events/$(eventId)).data.photographerId == request.auth.uid &&
+
+        allow create: if isValidId(eventId) && isValidId(photoId) && isAuthenticated() &&
+                      isValidPhoto(request.resource.data) && (
+                        isAdmin() ||
+                        get(/databases/$(database)/documents/events/$(eventId)).data.photographerId == request.auth.uid
+                      );
+
+        allow update: if isValidId(eventId) && isValidId(photoId) && isAuthenticated() &&
+                      isValidPhoto(request.resource.data) && (
+                        isAdmin() ||
+                        get(/databases/$(database)/documents/events/$(eventId)).data.photographerId == request.auth.uid
+                      ) &&
                       request.resource.data.uploadedAt == resource.data.uploadedAt;
-                      
-        allow delete: if isAuthenticated() && 
-                      get(/databases/$(database)/documents/events/$(eventId)).data.photographerId == request.auth.uid;
+
+        allow delete: if isValidId(eventId) && isValidId(photoId) && isAuthenticated() && (
+                        isAdmin() ||
+                        get(/databases/$(database)/documents/events/$(eventId)).data.photographerId == request.auth.uid
+                      );
       }
     }
   }

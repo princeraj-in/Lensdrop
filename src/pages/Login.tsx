@@ -7,7 +7,7 @@ import { FirebaseDomainNotice } from '../components/FirebaseDomainNotice';
 import { notify } from '../lib/toast';
 
 export function Login() {
-  const { user, loading: authLoading, loginWithEmail, loginWithGoogle, loginWithDemo } = useAuth();
+  const { user, isAdmin, loading: authLoading, loginWithEmail, loginWithGoogle, loginWithDemo, resetPassword } = useAuth();
   const navigate = useNavigate();
   
   const [email, setEmail] = useState('');
@@ -19,16 +19,7 @@ export function Login() {
 
   if (authLoading) return null;
   if (user) {
-    const sessionToken = localStorage.getItem('lensdrop_session_token');
-    let isAdminRole = false;
-    if (sessionToken) {
-      try {
-        const parsed = JSON.parse(sessionToken);
-        isAdminRole = parsed.role === 'admin';
-      } catch (e) {}
-    }
-    const userEmailLower = user.email?.toLowerCase();
-    if (userEmailLower === 'pkskkumar900@gmail.com' || userEmailLower === 'kusprince.raj@gmail.com' || isAdminRole) {
+    if (isAdmin) {
       return <Navigate to="/admin/dashboard" replace />;
     }
     return <Navigate to="/dashboard" replace />;
@@ -40,29 +31,44 @@ export function Login() {
     setLoading(true);
 
     try {
-      await loginWithEmail(email, password);
-      
-      let sessionConfig = { role: 'user' };
-
-      const lowerEmail = email.toLowerCase().trim();
-      if (lowerEmail === 'pkskkumar900@gmail.com' || lowerEmail === 'kusprince.raj@gmail.com') {
-        sessionConfig.role = 'admin';
-        localStorage.setItem('lensdrop_session_token', JSON.stringify(sessionConfig));
+      const { isAdmin: loggedInIsAdmin } = await loginWithEmail(email, password);
+      if (loggedInIsAdmin) {
+        notify.success('Signed in to Super Admin Console');
         navigate('/admin/dashboard');
       } else {
-        localStorage.setItem('lensdrop_session_token', JSON.stringify(sessionConfig));
         navigate('/dashboard');
       }
     } catch (err: any) {
       let errorMessage = 'Authentication failed. Please try again.';
       if (err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found') {
-        errorMessage = 'Invalid email or password. Please try again.';
+        errorMessage = 'Invalid email or password. If you have not created an account with a password yet, sign up first or use Instant 1-Click Access above.';
       } else if (err.code === 'auth/invalid-email') {
         errorMessage = 'Please enter a valid email address.';
+      } else if (err.code === 'auth/operation-not-allowed') {
+        errorMessage = 'Email/Password sign-in is disabled in Firebase Console. Enable it under Authentication → Sign-in method, or use Instant 1-Click Access above.';
+      } else if (err.code === 'auth/too-many-requests') {
+        errorMessage = 'Too many failed attempts. Please wait a moment or click Forgot Password.';
       } else if (err.message) {
         errorMessage = err.message;
       }
       setError(errorMessage);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (!email.trim()) {
+      setError('Enter your email address first, then click Forgot Password.');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    try {
+      await resetPassword(email);
+      notify.success(`Password reset link sent to ${email.trim()}`);
+    } catch (err: any) {
+      setError(err?.message || 'Could not send reset email. Please check your email address.');
     } finally {
       setLoading(false);
     }
@@ -102,14 +108,10 @@ export function Login() {
       const result = await loginWithGoogle();
       const userEmail = result?.user?.email?.toLowerCase();
 
-      let sessionConfig = { role: 'user' };
-
       if (userEmail === 'pkskkumar900@gmail.com' || userEmail === 'kusprince.raj@gmail.com') {
-        sessionConfig.role = 'admin';
-        localStorage.setItem('lensdrop_session_token', JSON.stringify(sessionConfig));
+        notify.success('Signed in to Super Admin Console');
         navigate('/admin/dashboard');
       } else {
-        localStorage.setItem('lensdrop_session_token', JSON.stringify(sessionConfig));
         navigate('/dashboard');
       }
     } catch (err: any) {
@@ -213,9 +215,13 @@ export function Login() {
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <label className="block text-sm font-medium text-gray-700 dark:text-slate-300">Password</label>
-              <Link to="#" className="text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-500 transition-colors">
+              <button
+                type="button"
+                onClick={handleForgotPassword}
+                className="text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-500 transition-colors"
+              >
                 Forgot Password?
-              </Link>
+              </button>
             </div>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
